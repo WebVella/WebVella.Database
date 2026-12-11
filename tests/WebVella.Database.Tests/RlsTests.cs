@@ -340,9 +340,7 @@ public class RlsTests
 		}
 		finally
 		{
-			using var cleanupScope = serviceProvider.CreateScope();
-			var db = cleanupScope.ServiceProvider.GetRequiredService<IDbService>();
-			await db.ExecuteAsync($"DROP TABLE IF EXISTS {tableName};");
+			await CreateNonRlsDbService().ExecuteAsync($"DROP TABLE IF EXISTS {tableName};");
 		}
 	}
 
@@ -475,10 +473,9 @@ public class RlsTests
 		}
 		finally
 		{
-			using var cleanupScope = serviceProvider.CreateScope();
-			var db = cleanupScope.ServiceProvider.GetRequiredService<IDbService>();
-			await db.ExecuteAsync($"DROP TABLE IF EXISTS {testTable};");
-			await db.ExecuteAsync($"DROP TABLE IF EXISTS {versionTable};");
+			var cleanupDb = CreateNonRlsDbService();
+			await cleanupDb.ExecuteAsync($"DROP TABLE IF EXISTS {testTable};");
+			await cleanupDb.ExecuteAsync($"DROP TABLE IF EXISTS {versionTable};");
 		}
 	}
 
@@ -502,6 +499,18 @@ public class RlsTests
 	#endregion
 
 	#region <=== Test Helpers ===>
+
+	/// <summary>
+	/// Creates a database service that connects as the connection string role, without an
+	/// RLS context - the same connection the migration service uses.
+	/// </summary>
+	/// <remarks>
+	/// The RLS-enabled service runs its commands as <see cref="RlsOptions.SqlUser"/>, so it
+	/// cannot drop objects created by the migration role and fails with
+	/// "must be owner of table". Cleanup of migration objects must therefore use this service.
+	/// </remarks>
+	private static DbService CreateNonRlsDbService()
+		=> new DbService(TestConnectionString, NullDbEntityCache.Instance, null, null);
 
 	private class TestRlsContextProvider : IRlsContextProvider
 	{
