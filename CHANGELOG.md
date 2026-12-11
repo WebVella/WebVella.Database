@@ -65,6 +65,24 @@ orders[0].CustomerData.Name // ✅ Works now (was string before)
 orders[0].Items[0].ProductDetails.Price // ✅ Works now (was string before)
 ```
 
+#### Migration Advisory Lock Release Scope
+- **Fixed**: `ReleaseAllAdvisoryLocks` terminated the backends holding advisory locks in **every database** on the instance, not just the database being migrated
+- `pg_locks` is a cluster-wide view, so the lookup now filters on the current database (`database = current_database()`)
+- Advisory locks held by sessions connected to other databases are left untouched
+- Prevents migrations from killing unrelated sessions on a shared PostgreSQL instance
+
+**Example:**
+```sql
+-- Before: terminated advisory lock holders from all databases
+SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory';
+
+-- After: only the database the migration runs against
+SELECT pg_terminate_backend(pid)
+FROM pg_locks
+WHERE locktype = 'advisory'
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database());
+```
+
 ### 🚧 Preview Features
 
 #### DbJoin Attribute Infrastructure

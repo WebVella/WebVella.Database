@@ -273,11 +273,20 @@ public class DbMigrationService : IDbMigrationService
 	}
 
 	/// <summary>
-	/// Releases all advisory locks before starting migrations to prevent deadlocks.
+	/// Releases all advisory locks held in the current database before starting migrations to prevent deadlocks.
 	/// </summary>
+	/// <remarks>
+	/// <c>pg_locks</c> is a cluster-wide view: it lists advisory locks held by sessions connected to
+	/// every database on the instance. The lookup is therefore restricted to the database the
+	/// migrations are running against, so locks belonging to other databases are left alone.
+	/// </remarks>
 	private async Task ReleaseAllAdvisoryLocks()
 	{
-		var sql = "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory';";
+		var sql = @"
+			SELECT pg_terminate_backend(pid)
+			FROM pg_locks
+			WHERE locktype = 'advisory'
+			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database());";
 		await _db.ExecuteAsync(sql);
 	}
 
