@@ -83,6 +83,22 @@ WHERE locktype = 'advisory'
   AND database = (SELECT oid FROM pg_database WHERE datname = current_database());
 ```
 
+#### RLS Global Grants Deadlock During Migrations
+- **Fixed**: `EnsureGlobalRlsPermissionsAsync` opened a **separate** admin connection when invoked inside an open transaction (e.g. from the migration service), deadlocking migrations
+- `GRANT ... ON ALL TABLES/SEQUENCES/FUNCTIONS IN SCHEMA public` waits for locks held by the still-open migration transaction, while that transaction waits for these grant statements — neither can proceed
+- Grants now run on the ambient transaction's own connection when a transaction context is active; a dedicated connection is only opened (and disposed) when none exists
+
+**Example:**
+```csharp
+// Before: opened a new connection even inside an open transaction → migration deadlock
+await using var adminConn = new Npgsql.NpgsqlConnection(_connectionString);
+await adminConn.OpenAsync();
+
+// After: reuse the transaction's connection when inside a transaction
+var ambientConn = DbConnectionContext.GetCurrentContext()?.GetTransactionConnection();
+bool ownsConnection = ambientConn == null;
+```
+
 ### 🚧 Preview Features
 
 #### DbJoin Attribute Infrastructure
