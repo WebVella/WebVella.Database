@@ -2708,38 +2708,54 @@ public class DbService : IDbService
 		var escapedUserLiteral = rlsOptions.SqlUser.Replace("'", "''");
 		var escapedPassword = rlsOptions.SqlPassword.Replace("'", "''");
 
-		await using var adminConn = new Npgsql.NpgsqlConnection(_connectionString);
-		await adminConn.OpenAsync();
+		// When called inside an open transaction (e.g. from the migration service), the
+		// statements must run on the transaction's own connection. Opening a separate
+		// connection would deadlock: GRANT ... ON ALL TABLES waits for locks held by the
+		// still-open transaction, while that transaction waits for these statements.
+		var ambientConn = DbConnectionContext.GetCurrentContext()?.GetTransactionConnection();
+		bool ownsConnection = ambientConn == null;
+		Npgsql.NpgsqlConnection adminConn = ambientConn ?? new Npgsql.NpgsqlConnection(_connectionString);
 
-		var dbName = (await adminConn.ExecuteScalarAsync<string>("SELECT current_database()"))!;
-		var quotedDb = $"\"{dbName.Replace("\"", "\"\"")}\"";
+		if (ownsConnection)
+			await adminConn.OpenAsync();
 
-		await adminConn.ExecuteAsync($@"
-			DO $body$
-			BEGIN
-				IF NOT EXISTS (
-					SELECT FROM pg_catalog.pg_roles WHERE rolname = '{escapedUserLiteral}'
-				) THEN
-					EXECUTE 'CREATE ROLE {quotedUser} WITH LOGIN PASSWORD '
-						|| quote_literal('{escapedPassword}');
-				ELSE
-					EXECUTE 'ALTER ROLE {quotedUser} WITH LOGIN PASSWORD '
-						|| quote_literal('{escapedPassword}');
-				END IF;
-			END
-			$body$;
-			GRANT CONNECT ON DATABASE {quotedDb} TO {quotedUser};
-			GRANT USAGE, CREATE ON SCHEMA public TO {quotedUser};
-			GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO {quotedUser};
-			GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO {quotedUser};
-			GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO {quotedUser};
-			ALTER DEFAULT PRIVILEGES IN SCHEMA public
-				GRANT ALL PRIVILEGES ON TABLES TO {quotedUser};
-			ALTER DEFAULT PRIVILEGES IN SCHEMA public
-				GRANT ALL PRIVILEGES ON SEQUENCES TO {quotedUser};
-			ALTER DEFAULT PRIVILEGES IN SCHEMA public
-				GRANT ALL PRIVILEGES ON FUNCTIONS TO {quotedUser};
-			ALTER ROLE {quotedUser} NOBYPASSRLS;");
+		try
+		{
+			var dbName = (await adminConn.ExecuteScalarAsync<string>("SELECT current_database()"))!;
+			var quotedDb = $"\"{dbName.Replace("\"", "\"\"")}\"";
+
+			await adminConn.ExecuteAsync($@"
+				DO $body$
+				BEGIN
+					IF NOT EXISTS (
+						SELECT FROM pg_catalog.pg_roles WHERE rolname = '{escapedUserLiteral}'
+					) THEN
+						EXECUTE 'CREATE ROLE {quotedUser} WITH LOGIN PASSWORD '
+							|| quote_literal('{escapedPassword}');
+					ELSE
+						EXECUTE 'ALTER ROLE {quotedUser} WITH LOGIN PASSWORD '
+							|| quote_literal('{escapedPassword}');
+					END IF;
+				END
+				$body$;
+				GRANT CONNECT ON DATABASE {quotedDb} TO {quotedUser};
+				GRANT USAGE, CREATE ON SCHEMA public TO {quotedUser};
+				GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO {quotedUser};
+				GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO {quotedUser};
+				GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO {quotedUser};
+				ALTER DEFAULT PRIVILEGES IN SCHEMA public
+					GRANT ALL PRIVILEGES ON TABLES TO {quotedUser};
+				ALTER DEFAULT PRIVILEGES IN SCHEMA public
+					GRANT ALL PRIVILEGES ON SEQUENCES TO {quotedUser};
+				ALTER DEFAULT PRIVILEGES IN SCHEMA public
+					GRANT ALL PRIVILEGES ON FUNCTIONS TO {quotedUser};
+				ALTER ROLE {quotedUser} NOBYPASSRLS;");
+		}
+		finally
+		{
+			if (ownsConnection)
+				await adminConn.DisposeAsync();
+		}
 	}
 
 	#endregion
